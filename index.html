@@ -39,6 +39,22 @@
     opacity:0; transition:opacity .3s; }
   #loading{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
     background:#05060a; color:#ffe07a; font-size:24px; z-index:10; }
+
+  #startmenu{ position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(5,6,10,.85); z-index:20; color:#cfe; text-align:center; }
+  #startmenu h1{ font-size:52px; color:#ffe07a; text-shadow:3px 3px 0 #000,0 0 22px #ff8c1e66; letter-spacing:3px; margin-bottom:6px; }
+  #startmenu .sub{ color:#9ab; margin-bottom:30px; font-size:15px; line-height:1.8; }
+  .btn{ font-family:inherit; cursor:pointer; border:2px solid #ffe07a; background:rgba(40,34,15,.9); color:#fff;
+    font-size:18px; font-weight:bold; padding:13px 32px; border-radius:8px; margin:6px; letter-spacing:1px; box-shadow:0 3px 0 #0009; }
+  .btn:hover{ background:#ffe07a; color:#201a06; }
+  .btn.alt{ border-color:#6bd5ff; }
+  .btn.alt:hover{ background:#6bd5ff; color:#04202c; }
+  #tutwrap{ position:absolute; top:60px; left:50%; transform:translateX(-50%); z-index:8; text-align:center; display:none; }
+  #tutbanner{ background:rgba(10,14,24,.92); border:2px solid #ffe07a; color:#fff; padding:11px 22px; border-radius:8px;
+    font-size:16px; box-shadow:0 3px 12px #000; max-width:82vw; display:inline-block; }
+  #tutbanner b{ color:#ffe07a; }
+  #tutstep{ color:#6bd5ff; font-size:12px; letter-spacing:2px; margin-bottom:4px; }
+  #tutwrap .btn{ font-size:13px; padding:6px 16px; margin-top:10px; display:block; margin-left:auto; margin-right:auto; }
 </style>
 </head>
 <body>
@@ -55,14 +71,29 @@
 
   <div id="help">
     <div><b>이동</b> A / D 또는 ← →</div>
-    <div><b>점프</b> W / Space (이단점프)</div>
+    <div><b>점프</b> Space / W (이단점프)</div>
+    <div><b>줄 발사</b> 우클릭 / F &nbsp;·&nbsp; <b>오르기</b> W</div>
+    <div><b>줄에서 점프</b> Space &nbsp;·&nbsp; <b>풀기</b> 우클릭</div>
     <div><b>조준</b> 마우스 · <b>시전</b> 좌클릭(홀드)</div>
-    <div><b>주문 변경</b> 1~6 / 휠 / Q · E</div>
-    <div><b>리스폰</b> R</div>
+    <div><b>주문 변경</b> 1~6 / 휠 / Q · E &nbsp;·&nbsp; <b>리스폰</b> R</div>
   </div>
 
   <div id="spellbar"></div>
   <div id="msg"></div>
+
+  <div id="tutwrap">
+    <div id="tutstep"></div>
+    <div id="tutbanner"></div>
+    <button id="tutskip" class="btn alt">튜토리얼 건너뛰기 ▶▶</button>
+  </div>
+
+  <div id="startmenu">
+    <h1>SAND&nbsp;RPG</h1>
+    <div class="sub">모래처럼 흘러내리는 픽셀 세계의 마법사 액션 RPG<br>
+      좌우 이동 · 점프 · <b style="color:#6bd5ff">줄 타고 오르기</b> · 6가지 주문</div>
+    <button id="btnTut" class="btn">📖 튜토리얼 시작</button>
+    <button id="btnPlay" class="btn alt">▶ 바로 플레이 (튜토리얼 건너뛰기)</button>
+  </div>
 
 <script>
 (function(){
@@ -349,7 +380,11 @@ function updateParts(){
 // ===================== 플레이어 =====================
 const PW=3, PH=6;
 const player={x:W*0.5,y:40,vx:0,vy:0,onGround:false,jumps:0,face:1,
-  hp:100,maxHp:100,mp:100,maxMp:100,gold:0,xp:0,level:1,xpNext:30,dmgCd:0,dead:false,respawn:0};
+  hp:100,maxHp:100,mp:100,maxMp:100,gold:0,xp:0,level:1,xpNext:30,dmgCd:0,dead:false,respawn:0,
+  grapple:false,anchorX:0,anchorY:0,ropeLen:0,jumpBuf:0,coyote:0};
+let gameState='menu';   // 'menu' | 'tutorial' | 'playing'
+let didJump=false;
+let tutStep=0,tutStartX=0,tutJumped=false,tutGrappled=false,tutClimbed=false,tutTimer=0;
 
 function rectSolid(px,py){
   const x0=Math.floor(px), x1=Math.floor(px+PW-0.001), y0=Math.floor(py), y1=Math.floor(py+PH-0.001);
@@ -358,52 +393,121 @@ function rectSolid(px,py){
 }
 function inLiquid(px,py){ return liquidM(gget(Math.floor(px+PW/2),Math.floor(py+PH/2))); }
 
+// 줄(그래플) ---------------------------------------------------
+function raycastSolid(sx,sy,dx,dy,maxd){
+  for(let r=1;r<=maxd;r++){ const x=Math.floor(sx+dx*r), y=Math.floor(sy+dy*r);
+    if(x<0||x>=W||y<0||y>=H) return null;
+    if(solidEnt(gget(x,y))) return {x,y,r}; }
+  return null;
+}
+function fireGrapple(){
+  if(player.dead||gameState==='menu') return;
+  const a=aimDir(); const cx=player.x+PW/2, cy=player.y+1;
+  const hit=raycastSolid(cx,cy,a.x,a.y,95);
+  if(hit){ player.grapple=true; player.anchorX=hit.x+0.5; player.anchorY=hit.y+0.5;
+    player.ropeLen=Math.max(5,Math.hypot(cx-player.anchorX,cy-player.anchorY)); player.jumps=0; sfx('shoot');
+    for(let k=0;k<5;k++) parts.push({x:player.anchorX,y:player.anchorY,vx:(Math.random()-0.5)*2,vy:(Math.random()-0.5)*2,life:10,kind:'spark',col:[230,220,170]}); }
+}
+function releaseGrapple(){ player.grapple=false; }
+
 function movePlayer(){
+  didJump=false;
   if(player.dead){ player.respawn--; if(player.respawn<=0) doRespawn(); return; }
   const left = keys['a']||keys['arrowleft'], right=keys['d']||keys['arrowright'];
   const swim=inLiquid(player.x,player.y);
-  const accel=swim?0.18:0.42, maxv=swim?0.7:1.1;
-  if(left){ player.vx-=accel; player.face=-1; }
-  if(right){ player.vx+=accel; player.face=1; }
-  if(player.vx>maxv)player.vx=maxv; if(player.vx<-maxv)player.vx=-maxv;
-  if(!left&&!right) player.vx*=0.7;
+  const wasGround=player.onGround;
 
-  player.vy += swim?0.06:0.12;
-  if(swim){ player.vy*=0.86; player.vx*=0.9; if(player.vy>0.6)player.vy=0.6; }
-  if(player.vy>1.6)player.vy=1.6;
-
-  // 점프
-  const jp=keys['w']||keys['arrowup']||keys[' '];
-  if(jp && !player._jpHeld){
-    if(player.onGround||swim){ player.vy=swim?-0.7:-1.35; player.jumps=1; }
-    else if(player.jumps<2){ player.vy=-1.2; player.jumps=2; }
+  if(player.grapple){
+    // 줄 길이 조절: W=타고 오르기, S=내리기
+    if(keys['w']||keys['arrowup']) player.ropeLen=Math.max(5,player.ropeLen-0.7);
+    if(keys['s']||keys['arrowdown']) player.ropeLen=Math.min(95,player.ropeLen+0.7);
+    // 스윙 가속(좌우)
+    if(left){ player.vx-=0.09; player.face=-1; }
+    if(right){ player.vx+=0.09; player.face=1; }
+    if(player.vx>3)player.vx=3; if(player.vx<-3)player.vx=-3;
+    player.vy += 0.12; if(player.vy>2.2)player.vy=2.2;
+  } else {
+    const accel=swim?0.18:0.95, maxv=swim?0.7:1.35;
+    if(left){ player.vx-=accel; player.face=-1; }
+    if(right){ player.vx+=accel; player.face=1; }
+    if(player.vx>maxv)player.vx=maxv; if(player.vx<-maxv)player.vx=-maxv;
+    if(!left&&!right) player.vx*= player.onGround?0.55:0.85;
+    player.vy += swim?0.06:0.12;
+    if(swim){ player.vy*=0.86; player.vx*=0.9; if(player.vy>0.6)player.vy=0.6; }
+    if(player.vy>1.7)player.vy=1.7;
   }
-  player._jpHeld=jp;
 
-  // X 축 충돌
-  let nx=player.x+player.vx, step=Math.sign(player.vx)*0.25;
-  if(player.vx!==0){ let cur=player.x; while(Math.abs(cur+step - player.x) <= Math.abs(player.vx)){ if(rectSolid(cur+step,player.y)) { player.vx=0; break;} cur+=step; } player.x=cur; }
+  // 점프(코요테 타임 + 입력 버퍼) — 줄에 매달렸을 땐 Space로 점프하며 풀기
+  const jumpKey = keys[' '] || (!player.grapple && (keys['w']||keys['arrowup']));
+  if(jumpKey && !player._jpHeld) player.jumpBuf=8;
+  player._jpHeld=jumpKey;
+  if(player.jumpBuf>0) player.jumpBuf--;
+  if(player.onGround||swim) player.coyote=8; else if(player.coyote>0) player.coyote--;
+  if(player.jumpBuf>0){
+    if(player.grapple){ releaseGrapple(); player.vy=Math.min(player.vy,-1.45); player.jumps=1; player.jumpBuf=0; didJump=true; sfx('dig'); }
+    else if(player.coyote>0||swim){ player.vy=swim?-0.85:-1.55; player.jumps=1; player.coyote=0; player.jumpBuf=0; didJump=true; sfx('dig'); }
+    else if(player.jumps<2){ player.vy=-1.35; player.jumps=2; player.jumpBuf=0; didJump=true; sfx('dig');
+      for(let k=0;k<5;k++) parts.push({x:player.x+PW/2,y:player.y+PH,vx:(Math.random()-0.5)*1.5,vy:0.5,life:8,kind:'spark',col:[200,210,230]}); }
+  }
+
+  // X 축 충돌 (+ 1~2칸 자동 스텝업: 울퉁불퉁한 모래 지형에서 걸리지 않게)
+  if(player.vx!==0){
+    const dir=Math.sign(player.vx); let remaining=Math.abs(player.vx);
+    while(remaining>0){ const stepLen=Math.min(0.25,remaining); remaining-=0.25;
+      const tx=player.x+dir*stepLen;
+      if(!rectSolid(tx,player.y)){ player.x=tx; }
+      else {
+        let climbed=false;
+        if(wasGround && !player.grapple){ for(let up=1;up<=2&&!climbed;up++){ if(!rectSolid(tx,player.y-up)){ player.x=tx; player.y-=up; climbed=true; } } }
+        if(!climbed){ player.vx=0; break; }
+      }
+    }
+  }
   // Y 축 충돌
   player.onGround=false;
-  step=Math.sign(player.vy)*0.25;
-  if(player.vy!==0){ let cur=player.y; while(Math.abs(cur+step - player.y) <= Math.abs(player.vy)){ if(rectSolid(player.x,cur+step)){ if(player.vy>0){player.onGround=true; player.jumps=0;} player.vy=0; break;} cur+=step; } player.y=cur; }
+  if(player.vy!==0){
+    const dir=Math.sign(player.vy); let remaining=Math.abs(player.vy);
+    while(remaining>0){ const stepLen=Math.min(0.25,remaining); remaining-=0.25;
+      const ty=player.y+dir*stepLen;
+      if(!rectSolid(player.x,ty)){ player.y=ty; }
+      else { if(dir>0){ player.onGround=true; player.jumps=0; } player.vy=0; break; }
+    }
+  }
+
+  // 줄 길이 제약 → 자연스러운 스윙
+  if(player.grapple){
+    const cx=player.x+PW/2, cy=player.y+1;
+    let dx=cx-player.anchorX, dy=cy-player.anchorY; let d=Math.hypot(dx,dy)||0.0001;
+    if(d>player.ropeLen){
+      const nx=dx/d, ny=dy/d;
+      const tX=player.anchorX+nx*player.ropeLen-PW/2, tY=player.anchorY+ny*player.ropeLen-1;
+      if(!rectSolid(tX,tY)){ player.x=tX; player.y=tY; }
+      const vr=player.vx*nx+player.vy*ny;
+      if(vr>0){ player.vx-=vr*nx; player.vy-=vr*ny; }
+    }
+    // 앵커가 부서졌으면 자동 해제
+    if(!solidEnt(gget(Math.floor(player.anchorX),Math.floor(player.anchorY)))) releaseGrapple();
+  }
+
   if(player.x<1)player.x=1; if(player.x>W-PW-1)player.x=W-PW-1;
   if(player.y>H){ hurtPlayer(999); }
 
-  // 환경 대미지
+  // 환경 대미지 (튜토리얼/메뉴에선 무해)
   player.dmgCd--;
-  const cm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+PH/2));
-  const fm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+1));
-  if(cm===LAVA){ hurtPlayer(0.9); } else if(cm===FIRE||fm===FIRE){ hurtPlayer(0.25); } else if(cm===ACID){ hurtPlayer(0.4); }
-
-  // 마나 재생
+  if(gameState==='playing'){
+    const cm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+PH/2));
+    const fm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+1));
+    if(cm===LAVA){ hurtPlayer(0.9); } else if(cm===FIRE||fm===FIRE){ hurtPlayer(0.25); } else if(cm===ACID){ hurtPlayer(0.4); }
+  }
   if(player.mp<player.maxMp) player.mp=Math.min(player.maxMp, player.mp+0.25);
   wakeArea(Math.floor(player.x),Math.floor(player.y),20);
 }
 function hurtPlayer(d){ if(player.dead||player.dmgCd>0&&d<5) return; player.hp-=d; player.dmgCd=8;
   if(player.hp<=0 && !player.dead){ player.hp=0; player.dead=true; player.respawn=120; showMsg("쓰러졌다…"); sfx('die'); } }
-function doRespawn(){ player.dead=false; player.hp=player.maxHp; player.mp=player.maxMp;
-  player.x=W*0.5; player.y=40; player.vx=player.vy=0; showMsg(""); }
+function doRespawn(){ player.dead=false; player.hp=player.maxHp; player.mp=player.maxMp; player.grapple=false;
+  const px=Math.floor(W*0.5); player.x=px; player.y=40;
+  for(let y=10;y<H-12;y++){ if(solidEnt(gget(px,y))){ player.y=y-PH-1; break; } }
+  player.vx=player.vy=0; showMsg(""); }
 function gainXp(n){ player.xp+=n; while(player.xp>=player.xpNext){ player.xp-=player.xpNext; player.level++; player.xpNext=Math.floor(player.xpNext*1.5);
   player.maxHp+=15; player.hp=player.maxHp; player.maxMp+=8; player.mp=player.maxMp; showMsg("레벨 "+player.level+"!"); sfx('level'); } }
 
@@ -469,6 +573,10 @@ function spawnEnemy(){
 function enRectSolid(px,py,w,h){ for(let y=Math.floor(py);y<py+h;y++)for(let x=Math.floor(px);x<px+w;x++){ if(solidEnt(gget(x,y))) return true; } return false; }
 function updateEnemies(){
   for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i];
+    if(e.type==='dummy'){ // 튜토리얼 허수아비: 안 움직이고 피해도 안 줌, 공격만 받음
+      if(e.hp<=0){ for(let k=0;k<14;k++){ const px=Math.floor(e.x+Math.random()*e.w), py=Math.floor(e.y+Math.random()*e.h); if(gget(px,py)===EMPTY) setCell(px,py,SAND); }
+        for(let k=0;k<8;k++) parts.push({x:e.x+e.w/2,y:e.y,vx:(Math.random()-0.5)*2.5,vy:-Math.random()*2,life:24,kind:'debris',mat:SAND,col:[206,182,118]});
+        enemies.splice(i,1); } continue; }
     const dx=(player.x)-e.x, adx=Math.abs(dx), dy=player.y-e.y;
     if(e.type==='bat'){
       const l=Math.hypot(dx,dy)||1; e.vx+=(dx/l)*0.04; e.vy+=(dy/l)*0.04;
@@ -553,6 +661,13 @@ function render(){
     ctx.fillStyle='#000'; ctx.fillRect(sx-1,sy-5,e.w*scale+2,4); ctx.fillStyle='#e44'; ctx.fillRect(sx,sy-4,(e.w*scale)*(Math.max(0,e.hp)/e.maxHp),2);
   }
 
+  // 줄(그래플)
+  if(player.grapple){
+    const ax=(player.anchorX-camX)*scale, ay=(player.anchorY-camY)*scale, sx=(player.x+PW/2-camX)*scale, sy=(player.y+1-camY)*scale;
+    ctx.strokeStyle='#cfc6a4'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(ax,ay); ctx.stroke();
+    ctx.fillStyle='#fff'; ctx.fillRect(ax-3,ay-3,6,6);
+  }
+
   // 플레이어 (작은 마법사)
   if(!player.dead){
     const sx=(player.x-camX)*scale, sy=(player.y-camY)*scale, s=scale;
@@ -595,11 +710,12 @@ addEventListener('keydown',e=>{ const k=e.key.toLowerCase(); keys[k]=true;
   if(k==='q'){ curSpell=(curSpell+spells.length-1)%spells.length; }
   if(k==='e'){ curSpell=(curSpell+1)%spells.length; }
   if(k==='r'){ doRespawn(); }
+  if(k==='f'){ if(player.grapple) releaseGrapple(); else fireGrapple(); }
   if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
 });
 addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
 canvas.addEventListener('mousemove',e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
-canvas.addEventListener('mousedown',e=>{ if(e.button===0) mouse.down=true; });
+canvas.addEventListener('mousedown',e=>{ if(e.button===0) mouse.down=true; else if(e.button===2){ if(player.grapple) releaseGrapple(); else fireGrapple(); } });
 addEventListener('mouseup',e=>{ if(e.button===0) mouse.down=false; });
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
 canvas.addEventListener('wheel',e=>{ curSpell=(curSpell+(e.deltaY>0?1:spells.length-1))%spells.length; e.preventDefault(); },{passive:false});
@@ -622,32 +738,110 @@ function dist(ax,ay,bx,by){ return Math.hypot(ax-bx,ay-by); }
 // ===================== 루프 =====================
 let spawnTimer=0;
 function loop(){
-  // 시뮬 (성능 위해 프레임당 1회)
   simulate();
-  // 캐스팅 쿨다운
   for(const s of spells) if(s._cd>0) s._cd--;
-  if(mouse.down && !player.dead) tryCast();
-  updateProjs();
-  updateParts();
-  updateEnemies();
-  movePlayer();
-  spawnTimer--; if(spawnTimer<=0){ spawnEnemy(); spawnTimer=90-Math.min(60,player.level*4); }
+  if(gameState!=='menu'){
+    if(mouse.down && !player.dead) tryCast();
+    updateProjs(); updateParts(); updateEnemies(); movePlayer();
+    if(gameState==='tutorial'){
+      if(didJump) tutJumped=true;
+      checkTutorial();
+      if(tutStep>=4 && tutTimer>0){ tutTimer--; if(tutTimer===0) startGame(); }
+    }
+    if(gameState==='playing'){
+      spawnTimer--; if(spawnTimer<=0){ spawnEnemy(); spawnTimer=90-Math.min(60,player.level*4); }
+    }
+  } else { updateParts(); }
   if(msgTimer>0){ msgTimer--; if(msgTimer===0&&!player.dead) showMsg(""); }
   render();
   updateHud();
   requestAnimationFrame(loop);
 }
 
-// ===================== 시작 =====================
+// ===================== 튜토리얼 / 게임 시작 =====================
+const startMenu=document.getElementById('startmenu'), tutWrap=document.getElementById('tutwrap'),
+      tutBanner=document.getElementById('tutbanner'), tutStepEl=document.getElementById('tutstep');
+
+function placePlayerOnSurface(px){ player.x=px; player.y=20;
+  for(let y=10;y<H-12;y++){ if(solidEnt(gget(px,y))){ player.y=y-PH-1; break; } } }
+
+function buildTutorialWorld(){
+  grid.fill(EMPTY); aux.fill(0); movedAt.fill(0);
+  for(let i=0;i<W*H;i++) tint[i]=Math.floor((hash2((i%W)*1.7,((i/W)|0)*2.3)-0.5)*24);
+  const gy=Math.floor(H*0.62);
+  for(let y=gy;y<H;y++)for(let x=0;x<W;x++){ grid[y*W+x]= (y===gy)?GRASS:(y<gy+6?DIRT:STONE); }
+  for(let x=0;x<W;x++) grid[(H-1)*W+x]=WALL;
+  // 점프 연습용 구덩이
+  const pit=Math.floor(W*0.5);
+  for(let y=gy;y<gy+9;y++)for(let x=pit;x<pit+9;x++) grid[y*W+x]=EMPTY;
+  // 그래플 연습용 높은 벽 + 꼭대기 발판
+  const wx=Math.floor(W*0.6), top=Math.floor(H*0.16);
+  for(let y=top;y<gy;y++)for(let x=wx;x<wx+6;x++) grid[y*W+x]=STONE;
+  for(let x=wx-2;x<wx+18;x++)for(let y=top;y<top+4;y++) grid[y*W+x]=WOOD;
+  curActive.fill(1); nextActive.fill(1);
+  placePlayerOnSurface(Math.floor(W*0.4));
+  player.vx=player.vy=0; player.grapple=false; player.dead=false;
+  player.hp=player.maxHp; player.mp=player.maxMp;
+  enemies.length=0; projs.length=0; parts.length=0;
+  // 허수아비
+  let dy=20; for(let y=10;y<H-12;y++){ if(solidEnt(gget(Math.floor(W*0.4)+16,y))){ dy=y-EH-1; break; } }
+  enemies.push({x:Math.floor(W*0.4)+16,y:dy,vx:0,vy:0,w:EW,h:EH,hp:40,maxHp:40,type:'dummy',onGround:true,dmgCd:0,isDummy:true});
+  tutStartX=player.x;
+}
+
+const TUT=[
+  {label:"STEP 1 / 4",txt:"<b>A / D</b> (또는 <b>← →</b>) 로 좌우로 움직여 보세요", done:()=>Math.abs(player.x-tutStartX)>12},
+  {label:"STEP 2 / 4",txt:"<b>Space</b> 로 점프! 공중에서 한 번 더 누르면 <b>이단 점프</b>", done:()=>tutJumped},
+  {label:"STEP 3 / 4",txt:"오른쪽 높은 벽을 마우스로 조준하고 <b>우클릭(또는 F)</b> 으로 줄 발사! 매달리면 <b>W</b> 로 타고 올라가세요", done:()=>tutGrappled&&tutClimbed},
+  {label:"STEP 4 / 4",txt:"<b>좌클릭</b> 으로 허수아비를 공격해 부수세요! (조준은 마우스)", done:()=>!enemies.some(e=>e.isDummy)},
+  {label:"COMPLETE",txt:"🎉 튜토리얼 완료! 잠시 후 본 게임으로 이동합니다…", done:()=>false},
+];
+function checkTutorial(){
+  if(tutStep>=TUT.length) return;
+  if(player.grapple) tutGrappled=true;
+  if(player.grapple && (keys['w']||keys['arrowup'])) tutClimbed=true;
+  const s=TUT[tutStep];
+  tutStepEl.textContent=s.label; tutBanner.innerHTML=s.txt;
+  if(s.done()){
+    tutStep++; sfx('level');
+    if(tutStep<TUT.length){ tutStepEl.textContent=TUT[tutStep].label; tutBanner.innerHTML=TUT[tutStep].txt; }
+    if(tutStep>=4){ tutTimer=200; }
+  }
+}
+
+function startTutorial(){
+  gameState='tutorial'; startMenu.style.display='none'; tutWrap.style.display='block';
+  buildTutorialWorld();
+  tutStep=0; tutJumped=false; tutGrappled=false; tutClimbed=false; tutTimer=0;
+  tutStepEl.textContent=TUT[0].label; tutBanner.innerHTML=TUT[0].txt;   // 첫 안내 즉시 표시
+  for(let k=0;k<10;k++) simulate();
+}
+function startGame(){
+  gameState='playing'; startMenu.style.display='none'; tutWrap.style.display='none';
+  genWorld();
+  placePlayerOnSurface(Math.floor(W*0.5));
+  player.vx=player.vy=0; player.grapple=false; player.dead=false; player.respawn=0;
+  player.hp=player.maxHp; player.mp=player.maxMp;
+  enemies.length=0; projs.length=0; parts.length=0; spawnTimer=120;
+  for(let k=0;k<40;k++) simulate();
+  showMsg("동굴 속으로…");
+}
+
+function initAudio(){ try{ if(!actx) actx=new (window.AudioContext||window.webkitAudioContext)(); if(actx.state==='suspended') actx.resume(); }catch(e){} }
+document.getElementById('btnTut').onclick=()=>{ initAudio(); startTutorial(); };
+document.getElementById('btnPlay').onclick=()=>{ initAudio(); startGame(); };
+document.getElementById('tutskip').onclick=()=>{ initAudio(); startGame(); };
+
+// ===================== 부팅 =====================
 resize();
-genWorld();
 buildSpellbar();
-// 플레이어를 지면 위로
-(function place(){ const px=Math.floor(W*0.5); for(let y=10;y<H-12;y++){ if(solidEnt(gget(px,y))){ player.y=y-PH-1; break; } } player.x=px; })();
+buildTutorialWorld();              // 메뉴 배경
+for(let k=0;k<20;k++) simulate();
 document.getElementById('loading').style.display='none';
-// 안정화 시뮬 몇 프레임
-for(let k=0;k<40;k++) simulate();
-window.__SAND={player,enemies,grid,W,H,explode,spells,simulate,setCell,gget,wakeArea,parts,projs,SAND,STONE,EMPTY,LAVA,WATER,FIRE};
+window.__SAND={player,enemies,grid,W,H,explode,spells,simulate,setCell,gget,wakeArea,parts,projs,fireGrapple,releaseGrapple,
+  startTutorial,startGame,movePlayer,keys,mouse,aimDir,rectSolid,
+  get state(){return gameState;}, set state(v){gameState=v;}, get tut(){return {tutStep,tutJumped,tutGrappled,tutClimbed,tutTimer};},
+  SAND,STONE,EMPTY,LAVA,WATER,FIRE,PW,PH};
 requestAnimationFrame(loop);
 
 })();

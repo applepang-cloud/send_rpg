@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SAND RPG — 모래의 마법사</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#05060a; font-family:'Courier New',monospace; }
+  #game { display:block; image-rendering:pixelated; image-rendering:crisp-edges; position:absolute; top:0; left:0; }
+  #vignette { position:absolute; inset:0; pointer-events:none;
+    background:radial-gradient(ellipse 60% 60% at 50% 50%, rgba(0,0,0,0) 40%, rgba(0,0,0,0.55) 100%); }
+
+  #hud { position:absolute; top:10px; left:10px; pointer-events:none; color:#cfe; text-shadow:1px 1px 0 #000; z-index:5; }
+  .bar { width:220px; height:14px; border:2px solid #000; background:#222; margin-bottom:4px; position:relative; box-shadow:0 0 0 1px #555; }
+  .bar > i { display:block; height:100%; transition:width .12s; }
+  #hpfill { background:linear-gradient(#ff6b6b,#b71c1c); }
+  #mpfill { background:linear-gradient(#6bd5ff,#1565c0); }
+  #xpfill { background:linear-gradient(#ffe07a,#f9a825); height:8px;}
+  .barlbl { position:absolute; top:0; left:6px; font-size:11px; line-height:14px; font-weight:bold; letter-spacing:1px; }
+  #stats { font-size:13px; margin-top:6px; line-height:1.5; }
+  #stats b { color:#ffe07a; }
+
+  #spellbar { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); display:flex; gap:6px; z-index:5; }
+  .spell { width:54px; height:54px; border:2px solid #444; background:rgba(15,18,28,.85); color:#bcd;
+    font-size:10px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    border-radius:6px; box-shadow:0 2px 6px #000; }
+  .spell .ic { font-size:22px; line-height:1; }
+  .spell .nm { margin-top:3px; font-weight:bold; letter-spacing:.3px; }
+  .spell .key { position:absolute; }
+  .spell.act { border-color:#ffe07a; box-shadow:0 0 10px #ffe07a88; background:rgba(40,34,15,.9); color:#fff; }
+  .spell .k { position:absolute; top:1px; left:4px; font-size:9px; color:#889; }
+
+  #help { position:absolute; top:10px; right:10px; color:#9ab; font-size:12px; text-align:right;
+    text-shadow:1px 1px 0 #000; z-index:5; line-height:1.6; pointer-events:none;}
+  #help b{color:#ffe07a;}
+  #msg { position:absolute; top:42%; left:50%; transform:translate(-50%,-50%); color:#ffe07a;
+    font-size:34px; font-weight:bold; text-shadow:3px 3px 0 #000; z-index:6; text-align:center; pointer-events:none;
+    opacity:0; transition:opacity .3s; }
+  #loading{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    background:#05060a; color:#ffe07a; font-size:24px; z-index:10; }
+</style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="vignette"></div>
+  <div id="loading">세계를 생성하는 중…</div>
+
+  <div id="hud">
+    <div class="bar"><i id="hpfill"></i><span class="barlbl" id="hplbl">HP</span></div>
+    <div class="bar"><i id="mpfill"></i><span class="barlbl" id="mplbl">MP</span></div>
+    <div class="bar" style="height:8px;width:180px"><i id="xpfill"></i></div>
+    <div id="stats"></div>
+  </div>
+
+  <div id="help">
+    <div><b>이동</b> A / D 또는 ← →</div>
+    <div><b>점프</b> W / Space (이단점프)</div>
+    <div><b>조준</b> 마우스 · <b>시전</b> 좌클릭(홀드)</div>
+    <div><b>주문 변경</b> 1~6 / 휠 / Q · E</div>
+    <div><b>리스폰</b> R</div>
+  </div>
+
+  <div id="spellbar"></div>
+  <div id="msg"></div>
+
+<script>
+(function(){
+"use strict";
+
+// ===================== 상수 / 머티리얼 =====================
+const EMPTY=0,SAND=1,DIRT=2,STONE=3,WOOD=4,GRASS=5,WATER=6,OIL=7,
+      LAVA=8,ACID=9,BLOOD=10,FIRE=11,SMOKE=12,STEAM=13,GUNPOWDER=14,COAL=15,WALL=16;
+
+const NAMES=["빈공간","모래","흙","돌","나무","풀","물","기름","용암","산성","피","불","연기","증기","화약","석탄","벽"];
+
+// 카테고리 비트
+const CAT_POWDER=1, CAT_LIQUID=2, CAT_GAS=4, CAT_STATIC=8;
+const cat=new Uint8Array(17);
+cat[SAND]=cat[DIRT]=cat[GUNPOWDER]=cat[COAL]=CAT_POWDER;
+cat[WATER]=cat[OIL]=cat[LAVA]=cat[ACID]=cat[BLOOD]=CAT_LIQUID;
+cat[FIRE]=cat[SMOKE]=cat[STEAM]=CAT_GAS;
+cat[STONE]=cat[WOOD]=cat[GRASS]=cat[WALL]=CAT_STATIC;
+
+const density=new Int8Array(17);
+density[EMPTY]=0; density[FIRE]=-2; density[SMOKE]=-3; density[STEAM]=-4;
+density[OIL]=2; density[WATER]=3; density[ACID]=3; density[BLOOD]=4;
+density[SAND]=5; density[DIRT]=5; density[GUNPOWDER]=5; density[COAL]=5; density[LAVA]=7;
+
+const flammable=new Uint8Array(17);
+flammable[WOOD]=1; flammable[GRASS]=1; flammable[OIL]=1; flammable[GUNPOWDER]=1; flammable[COAL]=1;
+
+// 베이스 컬러 [r,g,b]
+const COL={};
+COL[SAND]=[206,182,118]; COL[DIRT]=[104,74,48]; COL[STONE]=[92,92,108];
+COL[WOOD]=[122,82,46]; COL[GRASS]=[74,156,72]; COL[WATER]=[48,108,210];
+COL[OIL]=[58,52,38]; COL[LAVA]=[230,96,24]; COL[ACID]=[150,222,66];
+COL[BLOOD]=[140,24,30]; COL[SMOKE]=[64,64,70]; COL[STEAM]=[176,188,200];
+COL[GUNPOWDER]=[52,50,58]; COL[COAL]=[40,38,42]; COL[WALL]=[30,30,40]; COL[FIRE]=[255,150,30];
+
+// 엔티티 충돌(서 있을 수 있는 것): 분말 + 정적
+function solidEnt(m){ return (cat[m]&(CAT_POWDER|CAT_STATIC))!==0; }
+function liquidM(m){ return (cat[m]&CAT_LIQUID)!==0; }
+function isGas(m){ return (cat[m]&CAT_GAS)!==0; }
+
+// ===================== 월드 =====================
+const W=900, H=320, CW=32;
+const chunksX=Math.ceil(W/CW), chunksY=Math.ceil(H/CW), nChunks=chunksX*chunksY;
+const grid=new Uint8Array(W*H);
+const aux=new Uint8Array(W*H);      // 불 수명 등
+const movedAt=new Int32Array(W*H);
+const tint=new Int8Array(W*H);
+let curActive=new Uint8Array(nChunks);
+let nextActive=new Uint8Array(nChunks);
+let frame=0;
+
+function gget(x,y){ if(x<0||x>=W||y>=H) return WALL; if(y<0) return EMPTY; return grid[y*W+x]; }
+function wake(x,y){ if(x<0||x>=W||y<0||y>=H) return; nextActive[(y>>5)*chunksX+(x>>5)]=1; }
+function wakeArea(x,y,r){ for(let cy=((y-r)>>5);cy<=((y+r)>>5);cy++)for(let cx=((x-r)>>5);cx<=((x+r)>>5);cx++){ if(cx>=0&&cy>=0&&cx<chunksX&&cy<chunksY) nextActive[cy*chunksX+cx]=1; } }
+
+function setCell(x,y,m,a){ if(x<0||x>=W||y<0||y>=H) return; const i=y*W+x; grid[i]=m; aux[i]=a||0; movedAt[i]=frame; wake(x,y); }
+function swapCells(x1,y1,x2,y2){
+  const i1=y1*W+x1, i2=y2*W+x2;
+  const t=grid[i1]; grid[i1]=grid[i2]; grid[i2]=t;
+  const ta=aux[i1]; aux[i1]=aux[i2]; aux[i2]=ta;
+  movedAt[i1]=frame; movedAt[i2]=frame;
+  wake(x1,y1); wake(x2,y2);
+}
+// 분말/액체가 target 칸으로 내려갈 수 있나
+function canDisplace(srcM,dstM){
+  if(dstM===EMPTY) return true;
+  if(cat[dstM]&CAT_STATIC || cat[dstM]&CAT_POWDER) return false;
+  return density[srcM] > density[dstM]; // 더 무거우면 가벼운 액체/기체 밀어냄
+}
+function canRise(srcM,dstM){
+  if(dstM===EMPTY) return true;
+  if(cat[dstM]&(CAT_STATIC|CAT_POWDER)) return false;
+  return density[dstM] > density[srcM];
+}
+
+// ===================== 월드 생성 =====================
+function hash2(i,j){ const s=Math.sin(i*127.1+j*311.7)*43758.5453; return s-Math.floor(s); }
+function vnoise(x,y){ const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
+  const u=xf*xf*(3-2*xf), v=yf*yf*(3-2*yf);
+  const a=hash2(xi,yi),b=hash2(xi+1,yi),c=hash2(xi,yi+1),d=hash2(xi+1,yi+1);
+  return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v; }
+function fbm(x,y){ return vnoise(x/26,y/26)*0.6+vnoise(x/12,y/12)*0.3+vnoise(x/5,y/5)*0.1; }
+
+function genWorld(){
+  for(let x=0;x<W;x++){ tint[x]=0; }
+  const surf=new Int32Array(W);
+  for(let x=0;x<W;x++){
+    let h=H*0.30 + Math.sin(x*0.012)*26 + Math.sin(x*0.045+1.3)*12 + Math.sin(x*0.003)*30;
+    surf[x]=Math.floor(h);
+  }
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const i=y*W+x;
+    tint[i]=Math.floor((hash2(x*1.7,y*2.3)-0.5)*30);
+    const s=surf[x];
+    let m=EMPTY;
+    if(y>=s){
+      const depth=y-s;
+      if(depth===0) m=GRASS;
+      else if(depth<8) m=DIRT;
+      else m=STONE;
+      // 동굴
+      const n=fbm(x,y);
+      if(y>s+5 && n>0.60 && y<H-14) m=EMPTY;
+      // 광맥/포켓
+      if(m!==EMPTY){
+        const r=hash2(x*0.3,y*0.3);
+        if(depth>14 && r>0.992) m=COAL;
+        else if(depth>20 && r<0.004) m=GUNPOWDER;
+      }
+    }
+    grid[i]=m;
+  }
+  // 바닥 용암층
+  for(let y=H-10;y<H;y++)for(let x=0;x<W;x++){ if(gget(x,y)===EMPTY||gget(x,y)===STONE&&Math.random()<0.4) grid[y*W+x]=LAVA; }
+  for(let x=0;x<W;x++) grid[(H-1)*W+x]=WALL;
+  // 동굴 속 물웅덩이
+  for(let k=0;k<24;k++){
+    const px=20+Math.floor(Math.random()*(W-40)), py=Math.floor(H*0.5+Math.random()*H*0.3);
+    if(gget(px,py)===EMPTY){ const fluid=Math.random()<0.7?WATER:(Math.random()<0.5?OIL:ACID);
+      for(let dy=-6;dy<6;dy++)for(let dx=-12;dx<12;dx++){ if(dx*dx/144+dy*dy/36<1 && gget(px+dx,py+dy)===EMPTY) grid[(py+dy)*W+px+dx]=fluid; } }
+  }
+  // 나무 발판
+  for(let k=0;k<60;k++){
+    const px=10+Math.floor(Math.random()*(W-30)), py=Math.floor(H*0.4+Math.random()*H*0.4), len=4+Math.floor(Math.random()*10);
+    if(gget(px,py)===EMPTY){ for(let dx=0;dx<len;dx++){ if(gget(px+dx,py)===EMPTY) grid[py*W+px+dx]=WOOD; } }
+  }
+  curActive.fill(1); nextActive.fill(1);
+}
+
+// ===================== 시뮬레이션 =====================
+function igniteFlammable(x,y,m){
+  if(m===GUNPOWDER){ explode(x,y,7,40); return; }
+  let life= m===WOOD?70: m===COAL?120: 28;
+  setCell(x,y,FIRE,life);
+}
+function hotNeighbor(x,y){
+  return gget(x,y-1)===FIRE||gget(x,y+1)===FIRE||gget(x-1,y)===FIRE||gget(x+1,y)===FIRE
+      || gget(x,y-1)===LAVA||gget(x,y+1)===LAVA||gget(x-1,y)===LAVA||gget(x+1,y)===LAVA;
+}
+
+function updateCell(x,y,m){
+  const i=y*W+x;
+  // --- 반응 ---
+  if(m===FIRE){
+    // 물로 소화
+    if(gget(x,y-1)===WATER||gget(x,y+1)===WATER||gget(x-1,y)===WATER||gget(x+1,y)===WATER){
+      setCell(x,y, Math.random()<0.6?STEAM:EMPTY); return;
+    }
+    // 인접 가연물 점화
+    const dirs=[[0,-1],[0,1],[-1,0],[1,0]];
+    for(let k=0;k<4;k++){ const nx=x+dirs[k][0], ny=y+dirs[k][1], nm=gget(nx,ny);
+      if(flammable[nm] && Math.random()<0.28) igniteFlammable(nx,ny,nm); }
+    aux[i]--;
+    if(aux[i]<=0){ setCell(x,y, Math.random()<0.5?SMOKE:EMPTY); return; }
+    // 위로 깜빡이며 상승
+    if(Math.random()<0.55){ const ny=y-1, nm=gget(x,ny); if(nm===EMPTY||liquidM(nm)){ swapCells(x,y,x,ny); return; } }
+    if(Math.random()<0.3){ const d=Math.random()<0.5?-1:1; if(gget(x+d,y-1)===EMPTY){ swapCells(x,y,x+d,y-1); return;} }
+    wake(x,y); return;
+  }
+  if(m===LAVA){
+    const dirs=[[0,-1],[0,1],[-1,0],[1,0]];
+    let reacted=false;
+    for(let k=0;k<4;k++){ const nx=x+dirs[k][0], ny=y+dirs[k][1], nm=gget(nx,ny);
+      if(nm===WATER){ setCell(x,y,STONE); setCell(nx,ny,STEAM); reacted=true; break; }
+      else if(flammable[nm] && Math.random()<0.25) igniteFlammable(nx,ny,nm);
+    }
+    if(reacted) return;
+    if(Math.random()<0.04 && gget(x,y-1)===EMPTY) setCell(x,y-1,FIRE,10);
+    // 액체 이동(느리게)
+    if(Math.random()<0.6){ liquidMove(x,y,m); }
+    wake(x,y); return;
+  }
+  if(m===ACID){
+    if(Math.random()<0.10){
+      const dirs=[[0,1],[0,-1],[-1,0],[1,0]];
+      const d=dirs[(Math.random()*4)|0]; const nx=x+d[0], ny=y+d[1], nm=gget(nx,ny);
+      if(nm===STONE||nm===DIRT||nm===SAND||nm===WOOD||nm===GRASS||nm===COAL){ setCell(nx,ny,EMPTY); if(Math.random()<0.5){ setCell(x,y,EMPTY); return; } }
+    }
+    liquidMove(x,y,m); return;
+  }
+  if((m===SMOKE||m===STEAM)){
+    if(Math.random()< (m===STEAM?0.02:0.012)){ setCell(x,y,EMPTY); return; }
+    gasMove(x,y,m); return;
+  }
+  // 가연성 분말/정적 점화
+  if(flammable[m] && hotNeighbor(x,y)){
+    const ch = m===WOOD?0.05 : m===GRASS?0.25 : m===OIL?0.35 : m===GUNPOWDER?0.9 : 0.04;
+    if(Math.random()<ch){ igniteFlammable(x,y,m); return; }
+  }
+  // --- 이동 ---
+  const c=cat[m];
+  if(c&CAT_POWDER) powderMove(x,y,m);
+  else if(c&CAT_LIQUID) liquidMove(x,y,m);
+}
+
+function powderMove(x,y,m){
+  if(canDisplace(m,gget(x,y+1))){ swapCells(x,y,x,y+1); return; }
+  const d=(frame&1)?1:-1;
+  if(canDisplace(m,gget(x+d,y+1))){ swapCells(x,y,x+d,y+1); return; }
+  if(canDisplace(m,gget(x-d,y+1))){ swapCells(x,y,x-d,y+1); return; }
+}
+function liquidMove(x,y,m){
+  if(canDisplace(m,gget(x,y+1))){ swapCells(x,y,x,y+1); return; }
+  const d=(frame&1)?1:-1;
+  if(canDisplace(m,gget(x+d,y+1))){ swapCells(x,y,x+d,y+1); return; }
+  if(canDisplace(m,gget(x-d,y+1))){ swapCells(x,y,x-d,y+1); return; }
+  // 옆으로 흐름
+  if(canDisplace(m,gget(x+d,y))){ swapCells(x,y,x+d,y); return; }
+  if(canDisplace(m,gget(x-d,y))){ swapCells(x,y,x-d,y); return; }
+}
+function gasMove(x,y,m){
+  if(canRise(m,gget(x,y-1))){ swapCells(x,y,x,y-1); return; }
+  const d=(frame&1)?1:-1;
+  if(canRise(m,gget(x+d,y-1))){ swapCells(x,y,x+d,y-1); return; }
+  if(canRise(m,gget(x-d,y-1))){ swapCells(x,y,x-d,y-1); return; }
+  if(canRise(m,gget(x+d,y))){ swapCells(x,y,x+d,y); return; }
+  if(canRise(m,gget(x-d,y))){ swapCells(x,y,x-d,y); return; }
+  wake(x,y);
+}
+
+function simulate(){
+  frame++;
+  const dir=frame&1;
+  for(let ci=0;ci<nChunks;ci++){
+    if(!curActive[ci]) continue;
+    const cx0=(ci%chunksX)*CW, cy0=((ci/chunksX)|0)*CW;
+    const yEnd=Math.min(cy0+CW,H), xEnd=Math.min(cx0+CW,W);
+    for(let y=yEnd-1;y>=cy0;y--){
+      if(dir){ for(let x=cx0;x<xEnd;x++){ const i=y*W+x; const m=grid[i]; if(m===EMPTY||m===WALL) continue; if(movedAt[i]===frame) continue; updateCell(x,y,m); } }
+      else  { for(let x=xEnd-1;x>=cx0;x--){ const i=y*W+x; const m=grid[i]; if(m===EMPTY||m===WALL) continue; if(movedAt[i]===frame) continue; updateCell(x,y,m); } }
+    }
+  }
+  // nextActive 를 1칸 팽창시켜 curActive 로
+  const dil=new Uint8Array(nChunks);
+  for(let cy=0;cy<chunksY;cy++)for(let cx=0;cx<chunksX;cx++){
+    if(!nextActive[cy*chunksX+cx]) continue;
+    for(let ny=cy-1;ny<=cy+1;ny++)for(let nx=cx-1;nx<=cx+1;nx++){ if(nx>=0&&ny>=0&&nx<chunksX&&ny<chunksY) dil[ny*chunksX+nx]=1; }
+  }
+  curActive=dil; nextActive=new Uint8Array(nChunks);
+}
+
+// ===================== 폭발 =====================
+function explode(cx,cy,r,power){
+  wakeArea(cx,cy,r+2);
+  const r2=r*r;
+  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+    const dd=dx*dx+dy*dy; if(dd>r2) continue;
+    const x=cx+dx, y=cy+dy; if(x<1||x>=W-1||y<1||y>=H-1) continue;
+    const m=gget(x,y); if(m===WALL) continue;
+    const t=Math.sqrt(dd)/r;
+    if(t<0.45){ // 코어: 비움 + 가끔 불
+      grid[y*W+x]= Math.random()<0.25?FIRE:EMPTY; if(grid[y*W+x]===FIRE)aux[y*W+x]=20;
+    } else { // 외곽: 정적/분말은 부서져 모래로 흘러내림
+      if(solidEnt(m)){ const rr=Math.random(); grid[y*W+x]= rr<0.5?SAND : rr<0.7?EMPTY : (Math.random()<0.3?FIRE:DIRT); if(grid[y*W+x]===FIRE)aux[y*W+x]=18; }
+      else if(m!==EMPTY && Math.random()<0.3) grid[y*W+x]=EMPTY;
+    }
+  }
+  // 날아가는 파편 / 불티
+  for(let k=0;k<power*1.2;k++){
+    const a=Math.random()*Math.PI*2, sp=Math.random()*4+1;
+    parts.push({x:cx,y:cy,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp - 0.6,life:18+Math.random()*22,
+      kind: Math.random()<0.5?'spark':'debris', mat: Math.random()<0.5?SAND:DIRT,
+      col: Math.random()<0.5?[255,180,40]:[255,90,20]});
+  }
+  // 대미지
+  if(dist(player.x,player.y,cx,cy)<r+2) hurtPlayer(power*0.5*(1-Math.min(1,dist(player.x,player.y,cx,cy)/(r+2))));
+  for(const e of enemies){ const dd2=dist(e.x,e.y,cx,cy); if(dd2<r+2) e.hp-=power*(1-dd2/(r+2)); }
+  sfx('boom');
+}
+
+// ===================== 파티클 =====================
+const parts=[];
+function updateParts(){
+  for(let i=parts.length-1;i>=0;i--){ const p=parts[i];
+    p.vy+=0.12; p.x+=p.vx; p.y+=p.vy; p.life--;
+    const m=gget(Math.floor(p.x),Math.floor(p.y));
+    if(p.life<=0 || solidEnt(m) || liquidM(m)){
+      if(p.kind==='debris' && gget(Math.floor(p.x),Math.floor(p.y))===EMPTY){ setCell(Math.floor(p.x),Math.floor(p.y),p.mat); }
+      parts.splice(i,1);
+    }
+  }
+}
+
+// ===================== 플레이어 =====================
+const PW=3, PH=6;
+const player={x:W*0.5,y:40,vx:0,vy:0,onGround:false,jumps:0,face:1,
+  hp:100,maxHp:100,mp:100,maxMp:100,gold:0,xp:0,level:1,xpNext:30,dmgCd:0,dead:false,respawn:0};
+
+function rectSolid(px,py){
+  const x0=Math.floor(px), x1=Math.floor(px+PW-0.001), y0=Math.floor(py), y1=Math.floor(py+PH-0.001);
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){ if(solidEnt(gget(x,y))) return true; }
+  return false;
+}
+function inLiquid(px,py){ return liquidM(gget(Math.floor(px+PW/2),Math.floor(py+PH/2))); }
+
+function movePlayer(){
+  if(player.dead){ player.respawn--; if(player.respawn<=0) doRespawn(); return; }
+  const left = keys['a']||keys['arrowleft'], right=keys['d']||keys['arrowright'];
+  const swim=inLiquid(player.x,player.y);
+  const accel=swim?0.18:0.42, maxv=swim?0.7:1.1;
+  if(left){ player.vx-=accel; player.face=-1; }
+  if(right){ player.vx+=accel; player.face=1; }
+  if(player.vx>maxv)player.vx=maxv; if(player.vx<-maxv)player.vx=-maxv;
+  if(!left&&!right) player.vx*=0.7;
+
+  player.vy += swim?0.06:0.12;
+  if(swim){ player.vy*=0.86; player.vx*=0.9; if(player.vy>0.6)player.vy=0.6; }
+  if(player.vy>1.6)player.vy=1.6;
+
+  // 점프
+  const jp=keys['w']||keys['arrowup']||keys[' '];
+  if(jp && !player._jpHeld){
+    if(player.onGround||swim){ player.vy=swim?-0.7:-1.35; player.jumps=1; }
+    else if(player.jumps<2){ player.vy=-1.2; player.jumps=2; }
+  }
+  player._jpHeld=jp;
+
+  // X 축 충돌
+  let nx=player.x+player.vx, step=Math.sign(player.vx)*0.25;
+  if(player.vx!==0){ let cur=player.x; while(Math.abs(cur+step - player.x) <= Math.abs(player.vx)){ if(rectSolid(cur+step,player.y)) { player.vx=0; break;} cur+=step; } player.x=cur; }
+  // Y 축 충돌
+  player.onGround=false;
+  step=Math.sign(player.vy)*0.25;
+  if(player.vy!==0){ let cur=player.y; while(Math.abs(cur+step - player.y) <= Math.abs(player.vy)){ if(rectSolid(player.x,cur+step)){ if(player.vy>0){player.onGround=true; player.jumps=0;} player.vy=0; break;} cur+=step; } player.y=cur; }
+  if(player.x<1)player.x=1; if(player.x>W-PW-1)player.x=W-PW-1;
+  if(player.y>H){ hurtPlayer(999); }
+
+  // 환경 대미지
+  player.dmgCd--;
+  const cm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+PH/2));
+  const fm=gget(Math.floor(player.x+PW/2),Math.floor(player.y+1));
+  if(cm===LAVA){ hurtPlayer(0.9); } else if(cm===FIRE||fm===FIRE){ hurtPlayer(0.25); } else if(cm===ACID){ hurtPlayer(0.4); }
+
+  // 마나 재생
+  if(player.mp<player.maxMp) player.mp=Math.min(player.maxMp, player.mp+0.25);
+  wakeArea(Math.floor(player.x),Math.floor(player.y),20);
+}
+function hurtPlayer(d){ if(player.dead||player.dmgCd>0&&d<5) return; player.hp-=d; player.dmgCd=8;
+  if(player.hp<=0 && !player.dead){ player.hp=0; player.dead=true; player.respawn=120; showMsg("쓰러졌다…"); sfx('die'); } }
+function doRespawn(){ player.dead=false; player.hp=player.maxHp; player.mp=player.maxMp;
+  player.x=W*0.5; player.y=40; player.vx=player.vy=0; showMsg(""); }
+function gainXp(n){ player.xp+=n; while(player.xp>=player.xpNext){ player.xp-=player.xpNext; player.level++; player.xpNext=Math.floor(player.xpNext*1.5);
+  player.maxHp+=15; player.hp=player.maxHp; player.maxMp+=8; player.mp=player.maxMp; showMsg("레벨 "+player.level+"!"); sfx('level'); } }
+
+// ===================== 주문 =====================
+const projs=[];
+const spells=[
+  {nm:"스파크",ic:"✦",cost:5,cd:6,_cd:0,cast:(dx,dy)=>{ projs.push({x:muzzle.x,y:muzzle.y,vx:dx*3.4,vy:dy*3.4,life:60,grav:0,dmg:14,type:'spark'}); sfx('shoot'); }},
+  {nm:"파이어볼",ic:"🔥",cost:14,cd:22,_cd:0,cast:(dx,dy)=>{ projs.push({x:muzzle.x,y:muzzle.y,vx:dx*2.6,vy:dy*2.6,life:80,grav:0.02,dmg:24,type:'fire'}); sfx('shoot'); }},
+  {nm:"폭탄",ic:"💣",cost:28,cd:40,_cd:0,cast:(dx,dy)=>{ projs.push({x:muzzle.x,y:muzzle.y,vx:dx*2.0,vy:dy*2.0-0.4,life:120,grav:0.07,dmg:50,type:'bomb'}); sfx('shoot'); }},
+  {nm:"물줄기",ic:"💧",cost:2,cd:2,_cd:0,cast:(dx,dy)=>{ for(let k=0;k<3;k++){ const px=Math.floor(muzzle.x+dx*(2+k)+(Math.random()-0.5)*2), py=Math.floor(muzzle.y+dy*(2+k)+(Math.random()-0.5)*2); if(gget(px,py)===EMPTY||gget(px,py)===FIRE) setCell(px,py,WATER); } }},
+  {nm:"산성",ic:"☣",cost:3,cd:3,_cd:0,cast:(dx,dy)=>{ for(let k=0;k<2;k++){ const px=Math.floor(muzzle.x+dx*(2+k)+(Math.random()-0.5)*2), py=Math.floor(muzzle.y+dy*(2+k)); if(gget(px,py)===EMPTY) setCell(px,py,ACID); } }},
+  {nm:"굴착",ic:"⛏",cost:1,cd:4,_cd:0,cast:(dx,dy)=>{ for(let r=2;r<14;r++){ const px=Math.floor(muzzle.x+dx*r), py=Math.floor(muzzle.y+dy*r); for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){ const m=gget(px+ox,py+oy); if(solidEnt(m)&&m!==WALL){ setCell(px+ox,py+oy, Math.random()<0.6?SAND:EMPTY);} } } sfx('dig'); }},
+];
+let curSpell=0;
+const muzzle={x:0,y:0};
+
+function tryCast(){
+  const s=spells[curSpell]; if(s._cd>0) return;
+  if(player.mp<s.cost) return;
+  const aim=aimDir(); s.cast(aim.x,aim.y);
+  player.mp-=s.cost; s._cd=s.cd;
+  for(let k=0;k<4;k++) parts.push({x:muzzle.x,y:muzzle.y,vx:aim.x*2+(Math.random()-0.5),vy:aim.y*2+(Math.random()-0.5),life:10,kind:'spark',col:[180,200,255]});
+}
+function aimDir(){ const wx=mouse.x/scale+camX, wy=mouse.y/scale+camY; let dx=wx-(player.x+PW/2), dy=wy-(player.y+1); const l=Math.hypot(dx,dy)||1; return {x:dx/l,y:dy/l}; }
+
+function updateProjs(){
+  for(let i=projs.length-1;i>=0;i--){ const p=projs[i];
+    p.vy+=p.grav; let hit=false, ex=p.x, ey=p.y;
+    const steps=Math.ceil(Math.hypot(p.vx,p.vy));
+    for(let s=0;s<steps&&!hit;s++){ p.x+=p.vx/steps; p.y+=p.vy/steps;
+      const gx=Math.floor(p.x), gy=Math.floor(p.y);
+      if(gx<0||gx>=W||gy<0||gy>=H){ hit=true; ex=gx;ey=gy; break; }
+      const m=gget(gx,gy);
+      if(solidEnt(m)||liquidM(m)){ hit=true; ex=gx;ey=gy; break; }
+      // 적 충돌
+      for(const e of enemies){ if(p.x>e.x-1&&p.x<e.x+e.w+1&&p.y>e.y-1&&p.y<e.y+e.h+1){ e.hp-=p.dmg; e.vx+=p.vx*0.4; hit=true; ex=gx;ey=gy; sfx('hit'); break; } }
+    }
+    p.life--;
+    if(p.type==='spark'){ if(frame%1===0) parts.push({x:p.x,y:p.y,vx:0,vy:0,life:6,kind:'spark',col:[150,220,255]}); }
+    if(p.type==='fire'){ parts.push({x:p.x,y:p.y,vx:0,vy:0,life:8,kind:'spark',col:[255,140,30]}); if(Math.random()<0.4&&gget(Math.floor(p.x),Math.floor(p.y))===EMPTY) setCell(Math.floor(p.x),Math.floor(p.y),FIRE,12); }
+    if(hit||p.life<=0){
+      if(p.type==='spark') explode(Math.floor(p.x),Math.floor(p.y),3,p.dmg);
+      else if(p.type==='fire') explode(Math.floor(p.x),Math.floor(p.y),5,p.dmg);
+      else if(p.type==='bomb') explode(Math.floor(p.x),Math.floor(p.y),13,p.dmg);
+      projs.splice(i,1);
+    }
+  }
+}
+
+// ===================== 적 =====================
+const enemies=[];
+const EW=4, EH=4;
+function spawnEnemy(){
+  if(enemies.length>=14) return;
+  const side=Math.random()<0.5?-1:1;
+  let sx=Math.floor(player.x + side*(viewCols*0.55) + (Math.random()-0.5)*20);
+  sx=Math.max(4,Math.min(W-6,sx));
+  // 지면 찾기
+  let sy=10; for(let y=10;y<H-12;y++){ if(solidEnt(gget(sx,y))){ sy=y-EH-1; break; } }
+  const t=Math.random()<0.35?'bat':'slime';
+  enemies.push({x:sx,y:sy,vx:0,vy:0,w:EW,h:t==='bat'?3:EH,hp:t==='bat'?18:30,maxHp:t==='bat'?18:30,type:t,onGround:false,hop:0,dmgCd:0});
+}
+function enRectSolid(px,py,w,h){ for(let y=Math.floor(py);y<py+h;y++)for(let x=Math.floor(px);x<px+w;x++){ if(solidEnt(gget(x,y))) return true; } return false; }
+function updateEnemies(){
+  for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i];
+    const dx=(player.x)-e.x, adx=Math.abs(dx), dy=player.y-e.y;
+    if(e.type==='bat'){
+      const l=Math.hypot(dx,dy)||1; e.vx+=(dx/l)*0.04; e.vy+=(dy/l)*0.04;
+      e.vx*=0.95; e.vy*=0.95; if(e.vx>0.8)e.vx=0.8; if(e.vx<-0.8)e.vx=-0.8; if(e.vy>0.8)e.vy=0.8; if(e.vy<-0.8)e.vy=-0.8;
+      if(!enRectSolid(e.x+e.vx,e.y,e.w,e.h)) e.x+=e.vx; else e.vx=-e.vx*0.5;
+      if(!enRectSolid(e.x,e.y+e.vy,e.w,e.h)) e.y+=e.vy; else e.vy=-e.vy*0.5;
+    } else {
+      e.vy+=0.12; if(e.vy>1.4)e.vy=1.4;
+      if(adx<viewCols*0.6){ e.vx += Math.sign(dx)*0.05; }
+      e.vx*=0.85; if(e.vx>0.55)e.vx=0.55; if(e.vx<-0.55)e.vx=-0.55;
+      if(!enRectSolid(e.x+e.vx,e.y,e.w,e.h)) e.x+=e.vx; else { if(e.onGround&&Math.abs(dx)>2){ e.vy=-1.0; } e.vx=0; }
+      e.onGround=false;
+      if(!enRectSolid(e.x,e.y+e.vy,e.w,e.h)) e.y+=e.vy; else { if(e.vy>0)e.onGround=true; e.vy=0; }
+    }
+    // 환경 피해
+    const cm=gget(Math.floor(e.x+e.w/2),Math.floor(e.y+e.h/2));
+    if(cm===LAVA) e.hp-=1.2; else if(cm===FIRE||cm===ACID) e.hp-=0.4;
+    // 플레이어 접촉
+    e.dmgCd--;
+    if(!player.dead && player.x<e.x+e.w&&player.x+PW>e.x&&player.y<e.y+e.h&&player.y+PH>e.y && e.dmgCd<=0){ hurtPlayer(8); e.dmgCd=30; player.vx+=Math.sign(player.x-e.x)*0.8; player.vy-=0.4; }
+    if(e.y>H){ e.hp=-1; }
+    if(e.hp<=0){
+      // 피 + 골드 + XP
+      for(let k=0;k<14;k++){ const px=Math.floor(e.x+Math.random()*e.w), py=Math.floor(e.y+Math.random()*e.h); if(gget(px,py)===EMPTY) setCell(px,py,BLOOD); }
+      for(let k=0;k<6;k++) parts.push({x:e.x+e.w/2,y:e.y+e.h/2,vx:(Math.random()-0.5)*2,vy:-Math.random()*2,life:20,kind:'spark',col:[140,20,30]});
+      player.gold+=e.type==='bat'?3:5; gainXp(e.type==='bat'?6:10);
+      enemies.splice(i,1);
+    }
+  }
+}
+
+// ===================== 렌더링 =====================
+const canvas=document.getElementById('game'), ctx=canvas.getContext('2d');
+let scale=5, viewCols=0, viewRows=0, camX=0, camY=0;
+let buf, bufCanvas, bufCtx;
+function resize(){
+  canvas.width=innerWidth; canvas.height=innerHeight;
+  viewCols=Math.ceil(innerWidth/scale)+1; viewRows=Math.ceil(innerHeight/scale)+1;
+  bufCanvas=document.createElement('canvas'); bufCanvas.width=viewCols; bufCanvas.height=viewRows;
+  bufCtx=bufCanvas.getContext('2d'); buf=bufCtx.createImageData(viewCols,viewRows);
+  ctx.imageSmoothingEnabled=false;
+}
+addEventListener('resize',resize);
+
+function colorOf(m,i){
+  if(m===FIRE){ const f=Math.random(); return [255, 120+f*120|0, 20+f*40|0]; }
+  if(m===LAVA){ const f=Math.random()*40; return [230+f*0.3|0, 96-f|0, 24]; }
+  const c=COL[m]; const t=tint[i]||0;
+  return [Math.max(0,Math.min(255,c[0]+t)),Math.max(0,Math.min(255,c[1]+t)),Math.max(0,Math.min(255,c[2]+t))];
+}
+
+function render(){
+  // 카메라
+  camX=Math.floor(Math.max(0,Math.min(W-viewCols, player.x+PW/2 - viewCols/2)));
+  camY=Math.floor(Math.max(0,Math.min(H-viewRows, player.y+PH/2 - viewRows/2)));
+  const d=buf.data;
+  for(let vy=0;vy<viewRows;vy++){ const wy=camY+vy;
+    for(let vx=0;vx<viewCols;vx++){ const wx=camX+vx; const o=(vy*viewCols+vx)*4;
+      let m = (wx<0||wx>=W||wy<0||wy>=H)?EMPTY:grid[wy*W+wx];
+      if(m===EMPTY){ d[o]=8; d[o+1]=9; d[o+2]=14; d[o+3]=255; }
+      else { const c=colorOf(m,wy*W+wx); d[o]=c[0]; d[o+1]=c[1]; d[o+2]=c[2]; d[o+3]=255; }
+    }
+  }
+  bufCtx.putImageData(buf,0,0);
+  ctx.drawImage(bufCanvas,0,0,viewCols,viewRows,0,0,viewCols*scale,viewRows*scale);
+
+  // 파티클
+  for(const p of parts){ const sx=(p.x-camX)*scale, sy=(p.y-camY)*scale; const c=p.col||[255,200,80];
+    ctx.fillStyle='rgb('+c[0]+','+c[1]+','+c[2]+')'; ctx.fillRect(sx|0,sy|0, p.kind==='debris'?scale:scale*0.8, p.kind==='debris'?scale:scale*0.8); }
+
+  // 발사체
+  for(const p of projs){ const sx=(p.x-camX)*scale, sy=(p.y-camY)*scale;
+    ctx.fillStyle = p.type==='bomb'?'#222':(p.type==='fire'?'#ff8c1e':'#aee6ff');
+    ctx.fillRect(sx-scale,sy-scale,scale*2,scale*2);
+    if(p.type==='bomb'){ ctx.fillStyle='#f44'; ctx.fillRect(sx-scale,sy-scale*1.6,scale*0.8,scale*0.8); } }
+
+  // 적
+  for(const e of enemies){ const sx=(e.x-camX)*scale, sy=(e.y-camY)*scale;
+    if(e.type==='bat'){ ctx.fillStyle='#5a3a6a'; ctx.fillRect(sx,sy+scale,e.w*scale,scale); ctx.fillStyle='#7a4a8a'; ctx.fillRect(sx+scale,sy,scale*2,scale*2); ctx.fillStyle='#ff3'; ctx.fillRect(sx+scale,sy+scale*0.5,scale*0.6,scale*0.6); }
+    else { ctx.fillStyle='#3aa84a'; ctx.fillRect(sx,sy,e.w*scale,e.h*scale); ctx.fillStyle='#7fe07f'; ctx.fillRect(sx,sy,e.w*scale,scale); ctx.fillStyle='#000'; ctx.fillRect(sx+scale,sy+scale*1.5,scale*0.7,scale*0.7); ctx.fillRect(sx+scale*2.3,sy+scale*1.5,scale*0.7,scale*0.7); }
+    // 체력바
+    ctx.fillStyle='#000'; ctx.fillRect(sx-1,sy-5,e.w*scale+2,4); ctx.fillStyle='#e44'; ctx.fillRect(sx,sy-4,(e.w*scale)*(Math.max(0,e.hp)/e.maxHp),2);
+  }
+
+  // 플레이어 (작은 마법사)
+  if(!player.dead){
+    const sx=(player.x-camX)*scale, sy=(player.y-camY)*scale, s=scale;
+    // 망토/로브
+    ctx.fillStyle='#7a3fb0'; ctx.fillRect(sx, sy+s*2, PW*s, PH*s-s*2);
+    ctx.fillStyle='#5a2f88'; ctx.fillRect(sx, sy+s*4, PW*s, s*2);
+    // 머리
+    ctx.fillStyle='#e8c89a'; ctx.fillRect(sx+s*0.5, sy+s*1, s*2, s*1.5);
+    // 모자
+    ctx.fillStyle='#3a2f6a'; ctx.fillRect(sx, sy, PW*s, s); ctx.fillRect(sx+s*0.7,sy-s*1.2,s*1.6,s*1.4);
+    // 지팡이(조준 방향)
+    const aim=aimDir(); const mx=sx+PW*s/2, my=sy+s*1.5;
+    muzzle.x=player.x+PW/2 + aim.x*4; muzzle.y=player.y+1 + aim.y*4;
+    ctx.strokeStyle='#caa050'; ctx.lineWidth=Math.max(2,s*0.6); ctx.beginPath(); ctx.moveTo(mx,my); ctx.lineTo(mx+aim.x*s*3.2,my+aim.y*s*3.2); ctx.stroke();
+    ctx.fillStyle=spells[curSpell].nm==='파이어볼'?'#ff8c1e':(spells[curSpell].nm==='물줄기'?'#6cf':'#aef'); ctx.fillRect(mx+aim.x*s*3.2-s*0.5, my+aim.y*s*3.2-s*0.5, s, s);
+    // 피격 점멸
+    if(player.dmgCd>4){ ctx.fillStyle='rgba(255,0,0,0.3)'; ctx.fillRect(sx,sy,PW*s,PH*s); }
+  }
+}
+
+// ===================== HUD =====================
+const hpfill=document.getElementById('hpfill'),mpfill=document.getElementById('mpfill'),xpfill=document.getElementById('xpfill');
+const hplbl=document.getElementById('hplbl'),mplbl=document.getElementById('mplbl'),statsEl=document.getElementById('stats');
+const spellbar=document.getElementById('spellbar'), msgEl=document.getElementById('msg');
+function buildSpellbar(){ spellbar.innerHTML=''; spells.forEach((s,i)=>{ const d=document.createElement('div'); d.className='spell'+(i===curSpell?' act':''); d.id='spell'+i;
+  d.innerHTML='<span class="k">'+(i+1)+'</span><span class="ic">'+s.ic+'</span><span class="nm">'+s.nm+'</span>'; spellbar.appendChild(d); }); }
+function updateHud(){
+  hpfill.style.width=(player.hp/player.maxHp*100)+'%'; hplbl.textContent='HP '+Math.ceil(player.hp)+'/'+player.maxHp;
+  mpfill.style.width=(player.mp/player.maxMp*100)+'%'; mplbl.textContent='MP '+Math.ceil(player.mp)+'/'+player.maxMp;
+  xpfill.style.width=(player.xp/player.xpNext*100)+'%';
+  statsEl.innerHTML='Lv <b>'+player.level+'</b> &nbsp; 골드 <b>'+player.gold+'</b> &nbsp; 적 '+enemies.length;
+  spells.forEach((s,i)=>{ const el=document.getElementById('spell'+i); if(el) el.className='spell'+(i===curSpell?' act':'')+(player.mp<s.cost?' low':''); });
+}
+let msgTimer=0; function showMsg(t){ msgEl.textContent=t; msgEl.style.opacity= t?1:0; msgTimer= t?90:0; }
+
+// ===================== 입력 =====================
+const keys={}; const mouse={x:0,y:0,down:false};
+addEventListener('keydown',e=>{ const k=e.key.toLowerCase(); keys[k]=true;
+  if(k>='1'&&k<='6'){ curSpell=+k-1; }
+  if(k==='q'){ curSpell=(curSpell+spells.length-1)%spells.length; }
+  if(k==='e'){ curSpell=(curSpell+1)%spells.length; }
+  if(k==='r'){ doRespawn(); }
+  if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
+});
+addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+canvas.addEventListener('mousemove',e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
+canvas.addEventListener('mousedown',e=>{ if(e.button===0) mouse.down=true; });
+addEventListener('mouseup',e=>{ if(e.button===0) mouse.down=false; });
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+canvas.addEventListener('wheel',e=>{ curSpell=(curSpell+(e.deltaY>0?1:spells.length-1))%spells.length; e.preventDefault(); },{passive:false});
+
+// ===================== 사운드(미니 WebAudio) =====================
+let actx=null;
+function sfx(type){ try{ if(!actx) actx=new (window.AudioContext||window.webkitAudioContext)(); const t=actx.currentTime;
+  const o=actx.createOscillator(), g=actx.createGain(); o.connect(g); g.connect(actx.destination);
+  if(type==='shoot'){ o.type='square'; o.frequency.setValueAtTime(440,t); o.frequency.exponentialRampToValueAtTime(120,t+0.12); g.gain.setValueAtTime(0.06,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.13); o.start(t); o.stop(t+0.14); }
+  else if(type==='boom'){ o.type='sawtooth'; o.frequency.setValueAtTime(90,t); o.frequency.exponentialRampToValueAtTime(30,t+0.3); g.gain.setValueAtTime(0.12,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.32); o.start(t); o.stop(t+0.34); }
+  else if(type==='hit'){ o.type='square'; o.frequency.setValueAtTime(220,t); g.gain.setValueAtTime(0.05,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.start(t); o.stop(t+0.09); }
+  else if(type==='dig'){ o.type='triangle'; o.frequency.setValueAtTime(140,t); g.gain.setValueAtTime(0.04,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.06); o.start(t); o.stop(t+0.07); }
+  else if(type==='level'){ o.type='square'; o.frequency.setValueAtTime(523,t); o.frequency.setValueAtTime(784,t+0.1); g.gain.setValueAtTime(0.08,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.3); o.start(t); o.stop(t+0.31); }
+  else if(type==='die'){ o.type='sawtooth'; o.frequency.setValueAtTime(200,t); o.frequency.exponentialRampToValueAtTime(40,t+0.5); g.gain.setValueAtTime(0.1,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.5); o.start(t); o.stop(t+0.52); }
+}catch(err){} }
+
+// ===================== 유틸 =====================
+function dist(ax,ay,bx,by){ return Math.hypot(ax-bx,ay-by); }
+
+// ===================== 루프 =====================
+let spawnTimer=0;
+function loop(){
+  // 시뮬 (성능 위해 프레임당 1회)
+  simulate();
+  // 캐스팅 쿨다운
+  for(const s of spells) if(s._cd>0) s._cd--;
+  if(mouse.down && !player.dead) tryCast();
+  updateProjs();
+  updateParts();
+  updateEnemies();
+  movePlayer();
+  spawnTimer--; if(spawnTimer<=0){ spawnEnemy(); spawnTimer=90-Math.min(60,player.level*4); }
+  if(msgTimer>0){ msgTimer--; if(msgTimer===0&&!player.dead) showMsg(""); }
+  render();
+  updateHud();
+  requestAnimationFrame(loop);
+}
+
+// ===================== 시작 =====================
+resize();
+genWorld();
+buildSpellbar();
+// 플레이어를 지면 위로
+(function place(){ const px=Math.floor(W*0.5); for(let y=10;y<H-12;y++){ if(solidEnt(gget(px,y))){ player.y=y-PH-1; break; } } player.x=px; })();
+document.getElementById('loading').style.display='none';
+// 안정화 시뮬 몇 프레임
+for(let k=0;k<40;k++) simulate();
+window.__SAND={player,enemies,grid,W,H,explode,spells,simulate,setCell,gget,wakeArea,parts,projs,SAND,STONE,EMPTY,LAVA,WATER,FIRE};
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
